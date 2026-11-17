@@ -1,6 +1,7 @@
 import SwiftUI
 import CampusCore
 import Combine
+import EventKit
 
 @MainActor final class Planner: ObservableObject {
     struct Saved: Codable {
@@ -43,6 +44,48 @@ import Combine
         // A planner scoped to a professional timetable must never create personal activities.
         guard key == "lanke.planner." + account else { return [] }
         return lessons(report, on: date)
+    }
+    private var calendarKey: String { key + ".calendarEvents" }
+    private var eventIDs: [String: String] { UserDefaults.standard.dictionary(forKey: calendarKey) as? [String: String] ?? [:] }
+    private let eventStore = EKEventStore()
+    func isInCalendar(_ lesson: Lesson) -> Bool { eventIDs[lesson.id] != nil }
+    func save(_ lesson: Lesson, toCalendar: Bool) async throws {
+        if toCalendar || isInCalendar(lesson) { try await updateCalendar(lesson, enabled: toCalendar) }
+        if saved.manual.contains(where: { $0.id == lesson.id }) { edit(lesson) } else { add(lesson) }
+    }
+    private func updateCalendar(_ lesson: Lesson, enabled: Bool) async throws {
+        let scope = calendarKey
+        var ids = eventIDs
+        guard try await eventStore.requestFullAccessToEvents() else {
+            throw NSError(domain: "LankeCalendar", code: 1, userInfo: [NSLocalizedDescriptionKey: "请在系统设置中允许览课访问日历，然后重试。"])
+        }
+        guard scope == calendarKey else {
+            throw NSError(domain: "LankeCalendar", code: 2, userInfo: [NSLocalizedDescriptionKey: "账号已切换，请重新打开课程后重试。"])
+        }
+        let existing = ids[lesson.id].flatMap { eventStore.event(withIdentifier: $0) }
+        if enabled {
+            let event = existing ?? EKEvent(eventStore: eventStore)
+            if existing == nil { event.calendar = eventStore.defaultCalendarForNewEvents }
+            guard let calendar = event.calendar, calendar.allowsContentModifications else {
+                throw NSError(domain: "LankeCalendar", code: 3, userInfo: [NSLocalizedDescriptionKey: "没有可写入的日历，请先在系统日历中设置默认日历。"])
+            }
+            event.title = lesson.name
+            event.location = lesson.room
+            event.startDate = lesson.start
+            event.endDate = lesson.end
+            event.timeZone = SchoolSchedule.calendar.timeZone
+            if existing == nil { event.notes = "由览课添加" }
+            try eventStore.save(event, span: .thisEvent)
+            ids[lesson.id] = event.eventIdentifier
+        } else {
+            if let existing { try eventStore.remove(existing, span: .thisEvent) }
+            ids.removeValue(forKey: lesson.id)
+        }
+        UserDefaults.standard.set(ids, forKey: scope)
+    }
+    func removeWithCalendar(_ lesson: Lesson) async throws {
+        if isInCalendar(lesson) { try await updateCalendar(lesson, enabled: false) }
+        remove(lesson)
     }
     func add(_ lesson: Lesson) { saved.manual.append(lesson); persist() }
     func edit(_ lesson: Lesson) {
@@ -402,6 +445,10 @@ struct AddLessonView: View {
     @State private var room = ""
     @State private var start = Date()
     @State private var end = Date().addingTimeInterval(2700)
+    @State private var syncCalendar = false
+    @State private var saving = false
+    @State private var calendarError: String?
+    @State private var newID = UUID().uuidString
     @State private var byPeriod = false
     @State private var periods: Set<Int> = []
     private var selectedInterval: DateInterval? {
@@ -436,19 +483,32 @@ struct AddLessonView: View {
                     DatePicker("上课", selection: $start)
                     DatePicker("下课", selection: $end, in: start...)
                 }
-            }.navigationTitle(existing == nil ? "添加课程" : "修改课程").navigationBarTitleDisplayMode(.inline)
+                Section {
+                    Toggle("同步到系统日历", isOn: $syncCalendar)
+                } footer: {
+                    Text("将课程名称、教室和上下课时间写入默认日历。开启后，修改或删除这堂课会同步更新日历日程。")
+                }
+            }.disabled(saving).navigationTitle(existing == nil ? "添加课程" : "修改课程").navigationBarTitleDisplayMode(.inline)
                 .toolbar {
                     ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() } }
                     ToolbarItem(placement: .confirmationAction) { Button("保存") {
                         guard let interval = selectedInterval else { return }
-                        let lesson = Lesson(id: existing?.id ?? UUID().uuidString, name: name.trimmingCharacters(in: .whitespacesAndNewlines), room: room.trimmingCharacters(in: .whitespacesAndNewlines), start: interval.start, end: interval.end)
-                        if existing == nil { planner.add(lesson) } else { planner.edit(lesson) }; dismiss()
-                    }.disabled(name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || selectedInterval == nil) }
+                        let lesson = Lesson(id: existing?.id ?? newID, name: name.trimmingCharacters(in: .whitespacesAndNewlines), room: room.trimmingCharacters(in: .whitespacesAndNewlines), start: interval.start, end: interval.end)
+                        saving = true
+                        Task { @MainActor in
+                            defer { saving = false }
+                            do { try await planner.save(lesson, toCalendar: syncCalendar); dismiss() }
+                            catch { calendarError = error.localizedDescription }
+                        }
+                    }.disabled(saving || name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || selectedInterval == nil) }
                 }
                 .onAppear {
-                    if let existing { name = existing.name; room = existing.room; start = existing.start; end = existing.end }
+                    if let existing { syncCalendar = planner.isInCalendar(existing); name = existing.name; room = existing.room; start = existing.start; end = existing.end }
                     else { start = SchoolSchedule.calendar.date(bySettingHour: 8, minute: 0, second: 0, of: day)!; end = start.addingTimeInterval(2700) }
                 }
+                .alert("日历同步未完成", isPresented: Binding(get: { calendarError != nil }, set: { if !$0 { calendarError = nil } })) {
+                    Button("知道了", role: .cancel) { calendarError = nil }
+                } message: { Text(calendarError ?? "") }
                 .onChange(of: start) { _, value in if !byPeriod && end <= value { end = value.addingTimeInterval(2700) } }
         }.environment(\.timeZone, SchoolSchedule.calendar.timeZone)
     }
@@ -458,6 +518,8 @@ struct LessonDetail: View {
     let lesson: Lesson
     @EnvironmentObject var planner: Planner
     @Environment(\.dismiss) private var dismiss
+    @State private var calendarError: String?
+    @State private var deleting = false
     @State private var confirm = false
     @State private var editing = false
     private var current: Lesson { planner.saved.manual.first(where: { $0.id == lesson.id }) ?? lesson }
@@ -470,12 +532,22 @@ struct LessonDetail: View {
                 LabeledContent("下课", value: current.end.formatted(date: .abbreviated, time: .shortened))
                 if !current.detail.isEmpty { Text(current.detail).textSelection(.enabled) }
                 if lesson.manual { Button("修改课程信息") { editing = true } }
-                Button("从当日课程表删除", role: .destructive) { confirm = true }
+                Button("从当日课程表删除", role: .destructive) { confirm = true }.disabled(deleting)
             }.navigationTitle("课程详情").navigationBarTitleDisplayMode(.inline)
                 .toolbar { ToolbarItem(placement: .confirmationAction) { Button("完成") { dismiss() } } }
+                .alert("日历同步未完成", isPresented: Binding(get: { calendarError != nil }, set: { if !$0 { calendarError = nil } })) {
+                    Button("知道了", role: .cancel) { calendarError = nil }
+                } message: { Text(calendarError ?? "") }
                 .sheet(isPresented: $editing) { AddLessonView(day: current.start, existing: current) }
-                .confirmationDialog("仅删除本机当天这堂课，不修改学校课表。", isPresented: $confirm, titleVisibility: .visible) {
-                    Button("删除当天课程", role: .destructive) { planner.remove(lesson); dismiss() }
+                .confirmationDialog("删除本机当天这堂课及由览课同步的日历日程，不修改学校课表。", isPresented: $confirm, titleVisibility: .visible) {
+                    Button("删除当天课程", role: .destructive) {
+                        deleting = true
+                        Task { @MainActor in
+                            defer { deleting = false }
+                            do { try await planner.removeWithCalendar(current); dismiss() }
+                            catch { calendarError = error.localizedDescription }
+                        }
+                    }
                 }
         }
     }
