@@ -196,11 +196,18 @@ struct ScheduleHome: View {
     private var monday: Date { SchoolSchedule.monday(day) }
     private let weekdays = ["一", "二", "三", "四", "五", "六", "日"]
     var body: some View {
+        GeometryReader { bounds in
+            schedulePage(landscape: bounds.size.width > bounds.size.height)
+        }
+    }
+
+    private func schedulePage(landscape: Bool) -> some View {
+        let split = planner.saved.starts.dropFirst(5).first
         let exams: [ScheduledExam] = library.selectedID == nil
             ? (store.snapshot?.exams?.records ?? []).compactMap(ScheduledExam.init(record:)) : []
         let examRecords = Dictionary(exams.map { ($0.slot.id, $0.record) }, uniquingKeysWith: { first, _ in first })
         let axis = gridAxis(for: exams)
-        NavigationStack {
+        return NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: grid ? 10 : 18) {
                     if store.needsLogin { Button("重新登录以更新数据") { Task { await store.requestLogin() } } }
@@ -209,7 +216,14 @@ struct ScheduleHome: View {
                             Task { await refreshSchedule(value) }
                         }
                     if grid {
-                        weekGrid(exams: exams, records: examRecords, starts: axis.starts, end: axis.end)
+                        if landscape, let split {
+                            HStack(alignment: .top, spacing: 12) {
+                                weekGrid(exams: exams, records: examRecords, starts: axis.starts.filter { $0 < split }, end: split, fullAxis: axis)
+                                weekGrid(exams: exams, records: examRecords, starts: axis.starts.filter { $0 >= split }, end: axis.end, fullAxis: axis)
+                            }
+                        } else {
+                            weekGrid(exams: exams, records: examRecords, starts: axis.starts, end: axis.end, fullAxis: axis)
+                        }
                         TimelineView(.periodic(from: .now, by: 15)) { context in
                             ForEach(0..<7, id: \.self) { index in
                                 let date = SchoolSchedule.calendar.date(byAdding: .day, value: index, to: monday)!
@@ -232,20 +246,13 @@ struct ScheduleHome: View {
                         TimelineView(.periodic(from: .now, by: 15)) { context in
                             let lessons = agenda(on: day, exams: exams)
                             if lessons.isEmpty { EmptyPanel(title: "这一天没有课程或考试", detail: "可点击右上角＋添加课程。") }
-                            ForEach(lessons) { lesson in
-                                Button { open(lesson, exams: examRecords) } label: {
-                                    if let exam = examRecords[lesson.id] {
-                                        VStack(alignment: .leading, spacing: 6) {
-                                            Label("考试 · " + lesson.name, systemImage: "pencil.and.list.clipboard").font(.headline)
-                                            Text(exam.value(["考试时间", "时间"]))
-                                            if !lesson.room.isEmpty { Text(lesson.room) }
-                                        }.frame(maxWidth: .infinity, alignment: .leading)
-                                            .padding(16).background(.purple.opacity(0.13), in: RoundedRectangle(cornerRadius: 18))
-                                            .accessibilityElement(children: .combine)
-                                            .accessibilityAddTraits(.isButton)
-                                            .accessibilityIdentifier("exam-\(exam.id)")
-                                    } else { LessonRow(lesson: lesson, now: context.date) }
-                                }.buttonStyle(.plain)
+                            if landscape, let split {
+                                HStack(alignment: .top, spacing: 12) {
+                                    agendaColumn("上午", lessons: lessons.filter { minute($0.start) < Double(split) }, records: examRecords, now: context.date)
+                                    agendaColumn("下午", lessons: lessons.filter { minute($0.start) >= Double(split) }, records: examRecords, now: context.date)
+                                }
+                            } else {
+                                agendaRows(lessons, records: examRecords, now: context.date)
                             }
                         }
                     }
@@ -322,6 +329,29 @@ struct ScheduleHome: View {
         let slots = exams.map(\.slot).filter { SchoolSchedule.calendar.isDate($0.start, inSameDayAs: date) }
         return (planner.lessons(report, on: date) + slots).sorted { $0.start < $1.start }
     }
+    private func agendaColumn(_ title: String, lessons: [Lesson], records: [String: TableRecord], now: Date) -> some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text(title).font(.headline)
+            agendaRows(lessons, records: records, now: now)
+        }.frame(maxWidth: .infinity, alignment: .leading)
+    }
+    private func agendaRows(_ lessons: [Lesson], records: [String: TableRecord], now: Date) -> some View {
+        ForEach(lessons) { lesson in
+            Button { open(lesson, exams: records) } label: {
+                if let exam = records[lesson.id] {
+                    VStack(alignment: .leading, spacing: 6) {
+                        Label("考试 · " + lesson.name, systemImage: "pencil.and.list.clipboard").font(.headline)
+                        Text(exam.value(["考试时间", "时间"]))
+                        if !lesson.room.isEmpty { Text(lesson.room) }
+                    }.frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(16).background(.purple.opacity(0.13), in: RoundedRectangle(cornerRadius: 18))
+                        .accessibilityElement(children: .combine)
+                        .accessibilityAddTraits(.isButton)
+                        .accessibilityIdentifier("exam-\(exam.id)")
+                } else { LessonRow(lesson: lesson, now: now) }
+            }.buttonStyle(.plain)
+        }
+    }
     private func open(_ lesson: Lesson, exams: [String: TableRecord]) {
         if let record = exams[lesson.id] { selectedExam = record }
         else { selected = lesson }
@@ -340,7 +370,7 @@ struct ScheduleHome: View {
         }
         return (starts, end)
     }
-    private func weekGrid(exams: [ScheduledExam], records: [String: TableRecord], starts: [Int], end: Int) -> some View {
+    private func weekGrid(exams: [ScheduledExam], records: [String: TableRecord], starts: [Int], end: Int, fullAxis: (starts: [Int], end: Int)) -> some View {
         GeometryReader { geometry in
             let gap: CGFloat = 2
             let timeWidth: CGFloat = 34
@@ -359,7 +389,10 @@ struct ScheduleHome: View {
                 }.frame(width: timeWidth)
                 ForEach(0..<7, id: \.self) { index in
                     let date = SchoolSchedule.calendar.date(byAdding: .day, value: index, to: monday)!
-                    let courses = agenda(on: date, exams: exams).filter { fitsGrid($0, starts: starts, end: end) }
+                    let courses = agenda(on: date, exams: exams).filter {
+                        fitsGrid($0, starts: fullAxis.starts, end: fullAxis.end)
+                            && minute($0.end) > Double(starts[0]) && minute($0.start) < Double(end)
+                    }
                     let layout = CourseGridLayout.placements(courses)
                     VStack(spacing: 0) {
                         VStack(spacing: 2) {
@@ -393,7 +426,7 @@ struct ScheduleHome: View {
                                             .shadow(color: !isExam && lesson.phase(at: context.date) == .soon ? LessonColors.soon.opacity(0.8) : .clear, radius: 3)
                                     }.buttonStyle(.plain)
                                         .accessibilityLabel((isExam ? "考试，" : "") + lesson.name + "，" + lesson.room)
-                                        .offset(x: CGFloat(placement?.column ?? 0) * cardWidth, y: top)
+                                        .offset(x: CGFloat(placement?.column ?? 0) * cardWidth, y: min(top, gridRowHeight * CGFloat(starts.count) - cardHeight))
                                 }
                             }
                         }.frame(width: dayWidth, height: gridRowHeight * CGFloat(starts.count))

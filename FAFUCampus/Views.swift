@@ -227,6 +227,12 @@ struct RecordsView: View {
         return RecordOrdering.sorted(records, byScore: feature == .grades, ascending: ascending)
     }
     var body: some View {
+        GeometryReader { bounds in
+            recordsPage(landscape: bounds.size.width > bounds.size.height)
+        }
+    }
+
+    private func recordsPage(landscape: Bool) -> some View {
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: 18) {
@@ -259,34 +265,12 @@ struct RecordsView: View {
                     } else if filtered.isEmpty {
                         EmptyPanel(title: "暂无符合条件的记录", detail: search.isEmpty ? "学校页面当前未列出相应记录。" : "试试其他关键词。")
                     } else {
-                        ForEach(filtered) { record in
-                            NavigationLink { RecordDetailView(record: record) } label: {
-                                HStack(alignment: .top, spacing: 16) {
-                                    VStack(alignment: .leading, spacing: 9) {
-                                        Text(record.title).font(.headline).foregroundStyle(.primary)
-                                        if feature == .grades {
-                                            Text("学分 \(record.value(["学分"])) · \(record.value(["课程性质"]))")
-                                                .font(.caption).foregroundStyle(.secondary)
-                                        } else {
-                                            Text(record.value(["考试时间", "时间"])).font(.callout).foregroundStyle(.secondary)
-                                            Text(record.value(["考试地点", "考试教室", "地点"])).font(.caption).foregroundStyle(.secondary)
-                                        }
-                                    }
-                                    Spacer(minLength: 0)
-                                    if feature == .grades {
-                                        Text(record.value(["成绩", "总评成绩"]))
-                                            .font(.system(.title2, design: .rounded, weight: .bold)).foregroundStyle(gradeColor(record.value(["成绩", "总评成绩"])))
-                                    }
-                                    if feature == .exams {
-                                        TimelineView(.periodic(from: .now, by: 60)) { context in
-                                            Text(ScheduledExam(record: record)?.countdown(at: context.date) ?? "时间待定")
-                                                .font(.caption.weight(.semibold)).foregroundStyle(Palette.forest)
-                                                .multilineTextAlignment(.trailing).frame(width: 90, alignment: .trailing)
-                                        }
-                                    }
-                                    Image(systemName: "chevron.right").font(.caption).foregroundStyle(.tertiary)
-                                }.padding(20).background(Palette.card, in: RoundedRectangle(cornerRadius: 18))
-                            }.buttonStyle(.plain)
+                        if feature == .exams {
+                            TimelineView(.everyMinute) { tick in
+                                examList(records: filtered, now: tick.date, landscape: landscape)
+                            }
+                        } else {
+                            ForEach(filtered) { record in recordRow(record, exam: nil, now: .now) }
                         }
                     }
                 }.padding(20)
@@ -310,6 +294,78 @@ struct RecordsView: View {
             }
             .safeAreaInset(edge: .top) { if store.busy { ProgressView("正在查询学校数据…").font(.caption).padding(8).frame(maxWidth: .infinity).background(.regularMaterial) } }
         }
+    }
+    private func examLocation(_ record: TableRecord) -> String {
+        let room = record.value(["考试地点", "考试教室", "考场", "地点"])
+        let seat = record.value(["座位号", "座位", "座号", "座位序号"]).trimmingCharacters(in: .whitespacesAndNewlines)
+        return [room, seat.isEmpty ? "" : "座位号 " + seat].filter { !$0.isEmpty }.joined(separator: "  ")
+    }
+
+    private func countdownColor(_ exam: ScheduledExam?, now: Date) -> Color {
+        guard let exam else { return .secondary }
+        if now >= exam.slot.end { return .red }
+        if exam.slot.start.timeIntervalSince(now) <= 86_400 {
+            return Color(red: 250/255, green: 192/255, blue: 61/255)
+        }
+        return Color(red: 192/255, green: 214/255, blue: 150/255)
+    }
+
+    private func examList(records: [TableRecord], now: Date, landscape: Bool) -> some View {
+        let exams = records.compactMap(ScheduledExam.init(record:))
+        let byID = Dictionary(exams.map { ($0.record.id, $0) }, uniquingKeysWith: { first, _ in first })
+        let finished = Set(exams.filter { $0.slot.end <= now }.map { $0.record.id })
+        let pending = records.filter { !finished.contains($0.id) }
+        let ended = records.filter { finished.contains($0.id) }
+
+        return Group {
+            if landscape {
+                HStack(alignment: .top, spacing: 16) {
+                    examColumn("未结束考试", records: pending, byID: byID, now: now)
+                    examColumn("已结束考试", records: ended, byID: byID, now: now)
+                }
+            } else {
+                VStack(alignment: .leading, spacing: 18) {
+                    ForEach(pending + ended) { record in recordRow(record, exam: byID[record.id], now: now) }
+                }
+            }
+        }
+    }
+
+    private func examColumn(_ title: String, records: [TableRecord], byID: [String: ScheduledExam], now: Date) -> some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text(title).font(.headline)
+            if records.isEmpty { Text("暂无").font(.caption).foregroundStyle(.secondary) }
+            ForEach(records) { record in recordRow(record, exam: byID[record.id], now: now) }
+        }.frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private func recordRow(_ record: TableRecord, exam: ScheduledExam?, now: Date) -> some View {
+        NavigationLink { RecordDetailView(record: record) } label: {
+            HStack(alignment: .top, spacing: 16) {
+                VStack(alignment: .leading, spacing: 9) {
+                    Text(record.title).font(.headline).foregroundStyle(.primary)
+                    if feature == .grades {
+                        Text("学分 \(record.value(["学分"])) · \(record.value(["课程性质"]))")
+                            .font(.caption).foregroundStyle(.secondary)
+                    } else {
+                        Text(record.value(["考试时间", "时间"])).font(.callout).foregroundStyle(.secondary)
+                        Text(examLocation(record)).font(.caption).foregroundStyle(.secondary)
+                    }
+                }
+                Spacer(minLength: 0)
+                if feature == .grades {
+                    Text(record.value(["成绩", "总评成绩"]))
+                        .font(.system(.title2, design: .rounded, weight: .bold)).foregroundStyle(gradeColor(record.value(["成绩", "总评成绩"])))
+                }
+                if feature == .exams {
+                    Text(exam?.countdown(at: now) ?? "时间待定")
+                        .font(.caption.weight(.semibold)).foregroundStyle(countdownColor(exam, now: now))
+                        .multilineTextAlignment(.trailing)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                Image(systemName: "chevron.right").font(.caption).foregroundStyle(.tertiary)
+            }.padding(20).background(Palette.card, in: RoundedRectangle(cornerRadius: 18))
+        }.buttonStyle(.plain)
     }
 }
 
