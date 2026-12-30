@@ -134,6 +134,11 @@ import CampusCore
         await restoreConnection()
     }
     private var backgroundDate: Date?
+    private var recovery: Task<Student, Error>?
+
+    func cancelRecovery() {
+        recovery?.cancel()
+    }
 
     func enterBackground() {
         backgroundDate = Date()
@@ -166,7 +171,14 @@ import CampusCore
                 try await client.restore(saved)
             }
             do {
-                let student = try await client.validateSession()
+                let validation = Task { try await client.restoreValidatedSession() }
+                recovery = validation
+                defer { recovery = nil }
+                let student = try await withTaskCancellationHandler {
+                    try await validation.value
+                } onCancel: {
+                    validation.cancel()
+                }
                 if snapshot?.student.account != student.account { snapshot = CampusSnapshot(student: student) }
             } catch CampusError.sessionExpired {
                 try await automaticLogin()
@@ -183,7 +195,7 @@ import CampusCore
                 if message == nil { message = "学校登录已失效，请重新登录。已下载的数据仍可查看。" }
             } else if needsLogin {
                 message = friendly(error)
-            } else if !usingCurrentClient || !hasSavedSession {
+            } else if !(error is CancellationError) && (error as? URLError)?.code != .cancelled {
                 message = "暂时无法恢复连接：\(friendly(error))"
             }
         }

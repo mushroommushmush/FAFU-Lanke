@@ -85,6 +85,7 @@ private struct PortalWebView: UIViewRepresentable {
 }
 @MainActor struct SchoolPortalView: View {
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.openURL) private var openURL
     @EnvironmentObject private var store: CampusStore
     @StateObject private var model = PortalModel()
     var body: some View {
@@ -101,6 +102,16 @@ private struct PortalWebView: UIViewRepresentable {
             .navigationTitle("教务原网页").navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) { Button("完成") { dismiss() } }
+                ToolbarItemGroup(placement: .bottomBar) {
+                    Spacer()
+                    Button {
+                        let url = model.webView.url.flatMap { AcademicClient.isAllowed($0) ? $0 : nil }
+                            ?? URL(string: "http://jwgl.fafu.edu.cn/default2.aspx")!
+                        openURL(url)
+                    } label: {
+                        Label("在 Safari 中打开", systemImage: "safari")
+                    }
+                }
                 ToolbarItemGroup(placement: .topBarTrailing) {
                     Button { model.webView.goBack() } label: { Image(systemName: "chevron.left") }.accessibilityLabel("网页后退")
                     Button { model.error = nil; model.webView.reload() } label: { Image(systemName: "arrow.clockwise") }.accessibilityLabel("重新加载网页")

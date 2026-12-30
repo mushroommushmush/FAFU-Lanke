@@ -67,10 +67,31 @@ public actor AcademicClient {
             session?.configuration.httpCookieStorage?.setCookie(cookie)
         }
     }
+    public func restoreValidatedSession() async throws -> Student {
+        try await restoreValidatedSession { attempt in
+            try await Task.sleep(for: .seconds(min(attempt, 5)))
+        }
+    }
+    func restoreValidatedSession(wait: (Int) async throws -> Void) async throws -> Student {
+        var attempt = 1
+        while true {
+            try Task.checkCancellation()
+            do {
+                return try await validateSession()
+            } catch let error as URLError {
+                let transient: [URLError.Code] = [.timedOut, .cannotFindHost, .cannotConnectToHost,
+                    .networkConnectionLost, .dnsLookupFailed, .notConnectedToInternet, .badServerResponse]
+                guard attempt < 15, transient.contains(error.code) else { throw error }
+                try await wait(attempt)
+                attempt += 1
+            }
+        }
+    }
     public func validateSession() async throws -> Student {
         guard let expected = student else { throw CampusError.sessionExpired }
         let url = try pageURL("xs_main.aspx")
-        let page = try await html(url, referer: url)
+        let result = try await request(url, referer: url, validatingSession: true)
+        let page = try LegacyEncoding.decode(result.0, charset: result.1.textEncodingName)
         try HTMLParser.requireAuthenticated(page)
         guard let name = try HTMLParser.studentName(page) else {
             throw CampusError.message("教务主页未返回身份信息，请稍后恢复连接。")
@@ -84,9 +105,10 @@ public actor AcademicClient {
         session?.invalidateAndCancel(); session = nil
         baseURL = nil; loginURL = nil; loginParameters = nil; student = nil; professionalState = nil; professionalURL = nil
     }
-    private func request(_ url: URL, fields: [String: String]? = nil, referer: URL? = nil) async throws -> (Data, HTTPURLResponse) {
+    private func request(_ url: URL, fields: [String: String]? = nil, referer: URL? = nil, validatingSession: Bool = false) async throws -> (Data, HTTPURLResponse) {
         guard Self.isAllowed(url), let session else { throw CampusError.invalidDestination }
         var request = URLRequest(url: url)
+        if validatingSession { request.timeoutInterval = 8 }
         request.setValue("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/134.0.0.0 Safari/537.36", forHTTPHeaderField: "User-Agent")
         request.setValue("zh-CN,zh;q=0.9", forHTTPHeaderField: "Accept-Language")
         if let referer { request.setValue(referer.absoluteString, forHTTPHeaderField: "Referer") }
@@ -101,6 +123,9 @@ public actor AcademicClient {
         }
         if (300..<400).contains(response.statusCode) { throw CampusError.invalidDestination }
         if response.statusCode == 401 { throw CampusError.sessionExpired }
+        if validatingSession && [500, 502, 503, 504].contains(response.statusCode) {
+            throw URLError(.badServerResponse)
+        }
         guard (200..<300).contains(response.statusCode) else {
             throw CampusError.message("教务系统返回 \(response.statusCode)，请稍后再试。")
         }

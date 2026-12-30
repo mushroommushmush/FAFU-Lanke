@@ -86,6 +86,21 @@ final class SessionTests: XCTestCase {
             XCTAssertEqual(retained?.student.account, account)
         }
     }
+    func testRecoveryStopsAfterFifteenAttemptsAndNeverRetriesExpiredSession() async throws {
+        let client = client()
+        try await client.restore(saved("offline"))
+        var waits: [Int] = []
+        do {
+            _ = try await client.restoreValidatedSession { waits.append($0) }
+            XCTFail("Offline session unexpectedly succeeded")
+        } catch { XCTAssertEqual((error as? URLError)?.code, .notConnectedToInternet) }
+        XCTAssertEqual(waits, Array(1...14))
+        try await client.restore(saved("expired"))
+        do {
+            _ = try await client.restoreValidatedSession { _ in XCTFail("Retried an expired session") }
+            XCTFail("Expired session unexpectedly succeeded")
+        } catch { XCTAssertEqual(error as? CampusError, .sessionExpired) }
+    }
     func testSignOutDiscardsRestorableState() async throws {
         let client = client()
         try await client.restore(saved())

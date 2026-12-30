@@ -50,6 +50,7 @@ struct LoginView: View {
     @State private var account = ""
     @State private var password = ""
     @State private var captcha = ""
+    @State private var savedInput = false
     @State private var portal: PortalSheet?
     var body: some View {
         NavigationStack {
@@ -73,6 +74,17 @@ struct LoginView: View {
                         Divider()
                         SecureField("教务系统密码", text: $password).textContentType(.password)
                             .accessibilityIdentifier("password")
+                        Button {
+                            do {
+                                try AccountVault().save(LoginCredentials(account: account.trimmingCharacters(in: .whitespacesAndNewlines), password: password))
+                                savedInput = true
+                            } catch { store.message = error.localizedDescription }
+                        } label: {
+                            Label(savedInput ? "已保存账号和密码" : "保存账号和密码", systemImage: savedInput ? "checkmark" : "key")
+                        }
+                        .disabled(account.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || password.isEmpty || savedInput)
+                        .onChange(of: account) { _, _ in savedInput = false }
+                        .onChange(of: password) { _, _ in savedInput = false }
                         Divider()
                         HStack(spacing: 12) {
                             TextField("验证码", text: $captcha).textInputAutocapitalization(.never)
@@ -93,8 +105,11 @@ struct LoginView: View {
                         Button {
                             let secret = password
                             // Keep input after an unsuccessful login.
-                            Task { await store.login(account: account.trimmingCharacters(in: .whitespacesAndNewlines),
-                                                     password: secret, captcha: captcha.trimmingCharacters(in: .whitespacesAndNewlines)) }
+                            Task {
+                                await store.login(account: account.trimmingCharacters(in: .whitespacesAndNewlines),
+                                                  password: secret, captcha: captcha.trimmingCharacters(in: .whitespacesAndNewlines))
+                                captcha = ""
+                            }
                         } label: {
                             HStack { if store.busy { ProgressView().tint(.white) }; Text(store.busy ? "正在连接…" : "登录教务系统").fontWeight(.semibold) }
                                 .frame(maxWidth: .infinity).padding(.vertical, 9)
@@ -429,7 +444,9 @@ struct AccountView: View {
                         }
                     }
                     Button("刷新全部数据") { Task { await store.refreshAll() } }.disabled(store.busy || !store.isOnline)
-                    if store.hasSavedSession && !store.isOnline {
+                    if store.restoring {
+                        Button("停止恢复连接") { store.cancelRecovery() }
+                    } else if store.hasSavedSession && !store.isOnline {
                         Button("恢复连接") { Task { await store.restoreConnection() } }.disabled(store.busy)
                     }
                     Button("教务原网页") { portal = .portal }
