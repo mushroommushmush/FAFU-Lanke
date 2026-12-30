@@ -51,7 +51,9 @@ public enum HTMLParser {
             throw CampusError.sessionExpired
         }
         if let message = alertMessage(html) {
-            if message.contains("登录") || message.contains("登陆") { throw CampusError.sessionExpired }
+            let normalized = message.replacingOccurrences(of: "登陆", with: "登录")
+            let expired = ["重新登录", "请先登录", "未登录", "登录超时", "登录已过期", "登录过期", "登录失效", "登录已失效"]
+            if expired.contains(where: { normalized.contains($0) }) { throw CampusError.sessionExpired }
             throw CampusError.message(message)
         }
         let text = try document.text()

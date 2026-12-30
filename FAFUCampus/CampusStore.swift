@@ -52,7 +52,9 @@ import CampusCore
         guard snapshot == nil || snapshot?.student.account == student.account else { throw CampusError.sessionExpired }
         if snapshot == nil { snapshot = CampusSnapshot(student: student) }
         mode = .online; needsLogin = false
-        try await saveSession(); succeeded = true
+        succeeded = true
+        do { try await saveSession() }
+        catch { message = "已登录，但未能保存登录状态：\(friendly(error))" }
     }
     func authenticatedPortalSession() async -> SavedSession? {
         guard mode != .demo else { return nil }
@@ -131,30 +133,57 @@ import CampusCore
         didRestore = true
         await restoreConnection()
     }
-    func restoreConnection() async {
+    private var backgroundDate: Date?
+
+    func enterBackground() {
+        backgroundDate = Date()
+        Task { await saveSessionOnBackground() }
+    }
+
+    func resumeConnection() async {
+        guard let since = backgroundDate else { return }
+        backgroundDate = nil
+        guard didRestore, !busy, !needsLogin else { return }
+        if mode == .offline, hasSavedSession {
+            await restoreConnection()
+        } else if mode == .online, Date().timeIntervalSince(since) >= 60 {
+            await restoreConnection(usingCurrentClient: true)
+        }
+    }
+
+    func restoreConnection(usingCurrentClient: Bool = false) async {
         guard !busy else { return }
         busy = true; restoring = true
         defer { busy = false; restoring = false }
         do {
-            guard let saved = try vault.load() else {
-                if rememberLogin { try await automaticLogin() }; return
+            // Keep the current session and any open timetable form on foreground return.
+            if !usingCurrentClient {
+                guard let saved = try vault.load() else {
+                    if rememberLogin { try await automaticLogin() }
+                    return
+                }
+                hasSavedSession = true
+                try await client.restore(saved)
             }
-            hasSavedSession = true
-            try await client.restore(saved)
-            do { _ = try await client.validateSession() }
-            catch CampusError.sessionExpired { try await automaticLogin() }
-            if snapshot?.student.account != saved.student.account { snapshot = CampusSnapshot(student: saved.student) }
+            do {
+                let student = try await client.validateSession()
+                if snapshot?.student.account != student.account { snapshot = CampusSnapshot(student: student) }
+            } catch CampusError.sessionExpired {
+                try await automaticLogin()
+            }
             mode = .online; needsLogin = false
             do { try await saveSession() }
             catch { message = "登录已恢复，但保存会话失败：\(friendly(error))" }
         } catch {
-            mode = snapshot == nil ? .login : .offline
-            if (error as? CampusError) == .sessionExpired || (error as? CampusError) == .invalidDestination {
+            mode = snapshot == nil || !hasSavedSession ? .login : .offline
+            if (error as? CampusError) == .sessionExpired {
                 needsLogin = true
                 do { try vault.clear(); hasSavedSession = false }
                 catch { message = friendly(error) }
                 if message == nil { message = "学校登录已失效，请重新登录。已下载的数据仍可查看。" }
-            } else {
+            } else if needsLogin {
+                message = friendly(error)
+            } else if !usingCurrentClient || !hasSavedSession {
                 message = "暂时无法恢复连接：\(friendly(error))"
             }
         }

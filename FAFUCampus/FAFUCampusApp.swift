@@ -21,7 +21,11 @@ import SwiftUI
                     } else { await store.restoreOnLaunch() }
                 }
                 .onChange(of: scenePhase) { _, phase in
-                    if phase == .background { Task { await store.saveSessionOnBackground() } }
+                    if phase == .background {
+                        store.enterBackground()
+                    } else if phase == .active {
+                        Task { await store.resumeConnection() }
+                    }
                 }
                 .alert("提示", isPresented: Binding(get: { store.message != nil }, set: { if !$0 { store.message = nil } })) {
                     Button("知道了") { store.message = nil }

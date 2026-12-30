@@ -13,9 +13,11 @@ private final class SessionProtocol: URLProtocol {
         }
         let page: String
         if query.contains("expired") { page = "<input name='txtUserName'><input name='TextBox2'>" }
+        else if query.contains("maintenance") { page = "<p>维护中</p>" }
+        else if query.contains("notice") { page = "<script>alert('登录服务维护中')</script>" }
         else if query.contains("wrong") { page = "<span id='xhxm'>其他同学</span>" }
         else { page = "<span id='xhxm'>测试同学</span>" }
-        let response = HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil,
+        let response = HTTPURLResponse(url: request.url!, statusCode: query.contains("forbidden") ? 403 : 200, httpVersion: nil,
                                        headerFields: ["Content-Type": "text/html; charset=utf-8"])!
         client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
         client?.urlProtocol(self, didLoad: Data(page.utf8))
@@ -69,6 +71,20 @@ final class SessionTests: XCTestCase {
         catch { XCTAssertEqual((error as? URLError)?.code, .notConnectedToInternet) }
         let retained = await client.savedSession()
         XCTAssertEqual(retained?.student.account, "offline")
+    }
+    func testUnconfirmedResponsesDoNotGrantAccessOrInvalidateSession() async throws {
+        for account in ["maintenance", "notice", "forbidden"] {
+            let client = client()
+            try await client.restore(saved(account))
+            do {
+                _ = try await client.validateSession()
+                XCTFail("An unverified response must not grant access")
+            } catch let error as CampusError {
+                guard case .message = error else { return XCTFail("Unexpected expiry") }
+            }
+            let retained = await client.savedSession()
+            XCTAssertEqual(retained?.student.account, account)
+        }
     }
     func testSignOutDiscardsRestorableState() async throws {
         let client = client()

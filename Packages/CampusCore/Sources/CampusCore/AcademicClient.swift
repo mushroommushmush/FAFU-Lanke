@@ -72,7 +72,10 @@ public actor AcademicClient {
         let url = try pageURL("xs_main.aspx")
         let page = try await html(url, referer: url)
         try HTMLParser.requireAuthenticated(page)
-        guard let name = try HTMLParser.studentName(page), name == expected.name else {
+        guard let name = try HTMLParser.studentName(page) else {
+            throw CampusError.message("教务主页未返回身份信息，请稍后恢复连接。")
+        }
+        guard name == expected.name else {
             throw CampusError.sessionExpired
         }
         return expected
@@ -97,7 +100,7 @@ public actor AcademicClient {
             throw CampusError.invalidDestination
         }
         if (300..<400).contains(response.statusCode) { throw CampusError.invalidDestination }
-        if response.statusCode == 401 || response.statusCode == 403 { throw CampusError.sessionExpired }
+        if response.statusCode == 401 { throw CampusError.sessionExpired }
         guard (200..<300).contains(response.statusCode) else {
             throw CampusError.message("教务系统返回 \(response.statusCode)，请稍后再试。")
         }

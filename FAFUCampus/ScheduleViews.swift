@@ -211,6 +211,9 @@ struct ScheduleHome: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: grid ? 10 : 18) {
                     if store.needsLogin { Button("重新登录以更新数据") { Task { await store.requestLogin() } } }
+                    else if store.hasSavedSession && !store.isOnline {
+                        Button("恢复连接") { Task { await store.restoreConnection() } }.disabled(store.busy)
+                    }
                     ScheduleQueryBar(options: report?.options, disabled: store.busy || !store.isOnline,
                         day: $day, beginning: planner.beginning(report)) { value in
                             Task { await refreshSchedule(value) }
