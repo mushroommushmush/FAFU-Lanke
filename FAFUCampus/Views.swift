@@ -539,7 +539,16 @@ struct RecordsSearchView: View {
 struct ElectiveCreditsView: View {
     @EnvironmentObject var store: CampusStore
     @State private var attemptedLoad = false
+    @State private var refreshNotice: String?
     private var canLoad: Bool { store.isOnline && !store.busy }
+    private var plan: RecordsReport? {
+        guard let report = store.snapshot?.electives, !report.records.isEmpty else { return nil }
+        return report
+    }
+    private func refresh() async {
+        refreshNotice = nil
+        refreshNotice = await store.refreshElectives()
+    }
     var body: some View {
         List {
             if store.needsLogin {
@@ -548,9 +557,16 @@ struct ElectiveCreditsView: View {
                 Button("恢复连接") { Task { await store.restoreConnection() } }
                     .disabled(store.busy)
             }
-            if let grades = store.snapshot?.grades, let plan = store.snapshot?.electives {
-                if grades.records.isEmpty || grades.records.contains(where: { !$0.value(["课程性质"]).isEmpty }) {
-                    let groups = ElectiveProgress.groups(plan: plan.records, grades: grades.records)
+            if let refreshNotice {
+                Text(refreshNotice).font(.callout).foregroundStyle(.secondary)
+            }
+            if let grades = store.snapshot?.grades {
+                if grades.supportsElectiveCredits {
+                    let groups = ElectiveProgress.groups(plan: plan?.records ?? [], grades: grades.records)
+                    if plan == nil && !store.busy {
+                        Text("已按成绩统计已修学分。获取培养计划后可查看学分要求和差额。")
+                            .font(.callout).foregroundStyle(.secondary)
+                    }
                     ForEach(groups) { group in
                         ElectiveGroupRow(group: group, expanded: store.mode == .demo && group.id == groups.first?.id
                             && ProcessInfo.processInfo.arguments.contains("--preview-electives"))
@@ -558,6 +574,11 @@ struct ElectiveCreditsView: View {
                 } else {
                     Text("成绩中缺少课程性质，暂时无法统计选修学分。请刷新后重试。")
                 }
+            } else if !store.busy {
+                Text(store.isOnline ? "点击刷新获取全部成绩，查看已修学分。" : "联网后可获取全部成绩，查看已修学分。")
+                    .foregroundStyle(.secondary)
+            }
+            if let plan {
                 Section {
                     DisclosureGroup("学校培养计划原文") {
                         ForEach(plan.records) { record in
@@ -566,23 +587,24 @@ struct ElectiveCreditsView: View {
                         }
                     }
                 } footer: {
-                    Text("培养计划\(SchoolSchedule.updateAge(plan.fetchedAt, now: .now))，成绩\(SchoolSchedule.updateAge(grades.fetchedAt, now: .now))。")
+                    Text("培养计划\(SchoolSchedule.updateAge(plan.fetchedAt, now: .now))")
                 }
-            } else if !store.busy {
-                Text(store.isOnline ? "点击刷新获取培养计划和全部成绩。" : "联网后可获取培养计划和全部成绩。")
-                    .foregroundStyle(.secondary)
+            }
+            if let grades = store.snapshot?.grades {
+                Text("成绩\(SchoolSchedule.updateAge(grades.fetchedAt, now: .now))")
+                    .font(.footnote).foregroundStyle(.secondary).listRowBackground(Color.clear)
             }
         }.navigationTitle("选修学分查询").navigationBarTitleDisplayMode(.inline)
-            .overlay { if store.busy { ProgressView() } }
+            .overlay { if store.busy && store.snapshot?.grades == nil { ProgressView() } }
             .toolbar {
-                Button { Task { await store.refreshElectives() } } label: {
-                    Image(systemName: "arrow.clockwise")
+                Button { Task { await refresh() } } label: {
+                    if store.busy { ProgressView() } else { Image(systemName: "arrow.clockwise") }
                 }.disabled(!canLoad).accessibilityLabel("刷新选修学分")
             }
             .onChange(of: canLoad, initial: true) { _, ready in
-                guard ready, !attemptedLoad, store.snapshot?.electives == nil || store.snapshot?.grades == nil else { return }
+                guard ready, !attemptedLoad, plan == nil || store.snapshot?.grades?.supportsElectiveCredits != true else { return }
                 attemptedLoad = true
-                Task { await store.refreshElectives() }
+                Task { await refresh() }
             }
     }
 }

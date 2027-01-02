@@ -38,28 +38,35 @@ public enum HTMLParser {
             .trimmingCharacters(in: .whitespacesAndNewlines)
         return text.isEmpty ? nil : text
     }
-    public static func alertMessage(_ html: String) -> String? {
+    private static func alertMessages(_ html: String) -> [String] {
         let pattern = #"alert\s*\(\s*['"]([^'"]+)['"]\s*\)"#
-        guard let regex = try? NSRegularExpression(pattern: pattern),
-              let match = regex.firstMatch(in: html, range: NSRange(html.startIndex..., in: html)),
-              let range = Range(match.range(at: 1), in: html) else { return nil }
-        return String(html[range])
+        guard let regex = try? NSRegularExpression(pattern: pattern) else { return [] }
+        return regex.matches(in: html, range: NSRange(html.startIndex..., in: html)).compactMap { match in
+            guard let range = Range(match.range(at: 1), in: html) else { return nil }
+            let message = String(html[range]).trimmingCharacters(in: .whitespacesAndNewlines)
+            // A placeholder in a page script can precede both valid data and real errors.
+            return message.isEmpty || message.lowercased() == "hello" ? nil : message
+        }
+    }
+    public static func alertMessage(_ html: String) -> String? {
+        alertMessages(html).first
     }
     public static func requireAuthenticated(_ html: String) throws {
         let document = try SwiftSoup.parse(html)
         if !(try document.select("input[name=txtUserName], input[name=TextBox2]")).isEmpty() {
             throw CampusError.sessionExpired
         }
-        if let message = alertMessage(html) {
+        func signalsExpiry(_ message: String) -> Bool {
             let normalized = message.replacingOccurrences(of: "登陆", with: "登录")
             let expired = ["重新登录", "请先登录", "未登录", "登录超时", "登录已过期", "登录过期", "登录失效", "登录已失效"]
-            if expired.contains(where: { normalized.contains($0) }) { throw CampusError.sessionExpired }
-            throw CampusError.message(message)
+            return expired.contains(where: { normalized.contains($0) })
         }
+        let messages = alertMessages(html)
         let text = try document.text()
-        if text.contains("请重新登陆") || text.contains("请重新登录") || text.contains("请先登录") {
+        if messages.contains(where: signalsExpiry) || text.contains("请重新登陆") || text.contains("请重新登录") || text.contains("请先登录") {
             throw CampusError.sessionExpired
         }
+        if let message = messages.first { throw CampusError.message(message) }
     }
     public static func options(_ html: String) throws -> PageOptions {
         let document = try SwiftSoup.parse(html)
@@ -115,13 +122,16 @@ public enum HTMLParser {
     public static func electives(_ html: String) throws -> RecordsReport {
         try requireAuthenticated(html)
         let doc = try SwiftSoup.parse(html)
-        let tables = try doc.select("table[id=DataGrid5], table[id=DataGrid4]").array()
-        guard !tables.isEmpty else { throw CampusError.unexpectedPage("选修学分") }
+        let tables = try doc.select("table[id]").array().filter { table in
+            let id = try table.attr("id").lowercased().split(separator: "_").last
+            return id == "datagrid5" || id == "datagrid4"
+        }
         var records: [TableRecord] = []
         for table in tables {
             let rows = try table.select("tr").array()
             for row in rows {
-                let values = try row.children().array().filter { ["td", "th"].contains($0.tagName().lowercased()) }.map { try $0.text() }.filter { !$0.isEmpty }
+                let values = try row.children().array().filter { ["td", "th"].contains($0.tagName().lowercased()) }
+                    .map { try $0.text().trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
                 guard !values.isEmpty else { continue }
                 // iFAFU reads DataGrid5's first row too: each cell can contain a category and its credit count.
                 // Keep the complete school text instead of guessing which number is earned/required.
@@ -131,6 +141,7 @@ public enum HTMLParser {
                 records.append(TableRecord(id: "elective-\(records.count)", fields: fields))
             }
         }
+        guard !records.isEmpty else { throw CampusError.unexpectedPage("选修学分") }
         return RecordsReport(records: records, options: try options(html))
     }
     private struct GridCell {

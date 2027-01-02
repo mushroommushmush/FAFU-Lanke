@@ -1,5 +1,11 @@
 import Foundation
 
+public extension RecordsReport {
+    var supportsElectiveCredits: Bool {
+        records.isEmpty || records.contains { !$0.value(["课程性质"]).isEmpty }
+    }
+}
+
 public struct ElectiveCourse: Identifiable, Sendable {
     public enum Status: Equatable, Sendable { case earned, failed, duplicate, pending }
     public let record: TableRecord

@@ -63,6 +63,54 @@ final class ElectiveTests: XCTestCase {
         let plan = try HTMLParser.electives("<table id='DataGrid4'><tr><td>任意选修课 10 7</td></tr></table>")
         XCTAssertEqual(ElectiveProgress.groups(plan: plan.records, grades: []).first?.required, 10)
     }
+    func testPlaceholderDoesNotBlockPlanOrGrades() throws {
+        let plan = try HTMLParser.electives("""
+        <script>// alert("hello")</script>
+        <table id="DataGrid4"><tr><td>任意选修课</td><td>10</td></tr></table>
+        <table id="ctl00_main_datagrid5"><tr><td>艺术、体育类 2</td></tr></table>
+        """)
+        let grades = try HTMLParser.records("""
+        <script>window.alert(' Hello ')</script>
+        <table id="DataGrid1">
+        <tr><th>课程名称</th><th>课程性质</th><th>课程归属</th><th>学分</th><th>成绩</th></tr>
+        <tr><td>公共艺术</td><td>任意选修课</td><td>艺术、体育类</td><td>1.5</td><td>85</td></tr>
+        </table>
+        """, page: "成绩")
+        XCTAssertTrue(grades.supportsElectiveCredits)
+        let groups = ElectiveProgress.groups(plan: plan.records, grades: grades.records)
+        XCTAssertEqual(groups[0].remaining, 8.5)
+        XCTAssertEqual(groups[3].remaining, 0.5)
+    }
+    func testPlaceholderCannotHideErrorsOrExpiredLogin() {
+        let start = "<script>alert('hello');alert('系统维护中')</script>"
+        XCTAssertEqual(HTMLParser.alertMessage(start), "系统维护中")
+        XCTAssertThrowsError(try HTMLParser.electives(start)) { error in
+            XCTAssertEqual(error as? CampusError, .message("系统维护中"))
+        }
+        for login in ["<script>alert('请重新登陆')</script>", "<p>请先登录</p>", "<input name='txtUserName'>"] {
+            XCTAssertThrowsError(try HTMLParser.electives(start + login)) { error in
+                XCTAssertEqual(error as? CampusError, .sessionExpired)
+            }
+        }
+    }
+    func testMissingPlanKeepsEarnedCreditsWithoutInventingRequirements() {
+        let script = "<script>alert('hello')</script>"
+        for body in ["", "<table id='DataGrid5'><tr><td>&nbsp;</td></tr></table>"] {
+            XCTAssertThrowsError(try HTMLParser.electives(script + body)) { error in
+                XCTAssertEqual(error as? CampusError, .unexpectedPage("选修学分"))
+            }
+        }
+        let groups = ElectiveProgress.groups(plan: [], grades: [course("甲", "人文社科类", "2", "80")])
+        XCTAssertEqual(groups[0].earned, 2)
+        XCTAssertEqual(groups[2].earned, 2)
+        XCTAssertTrue(groups.allSatisfy { $0.required == nil && $0.remaining == nil })
+    }
+    func testGradeReportMissingNatureCannotSupplyElectiveTotals() throws {
+        let grades = try HTMLParser.records("""
+        <table id="DataGrid1"><tr><th>课程名称</th></tr><tr><td>公共艺术</td></tr></table>
+        """, page: "成绩")
+        XCTAssertFalse(grades.supportsElectiveCredits)
+    }
     func testMissingTableIsNotZeroCredits() {
         XCTAssertThrowsError(try HTMLParser.electives("<p>学校维护中</p>"))
     }

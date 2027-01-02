@@ -89,29 +89,44 @@ import CampusCore
             try await saveSession(); persist()
         } catch { /* A login page or expired browser session must not replace a valid native session. */ }
     }
-    private func loadElectiveReports() async throws {
-        let plan = try await client.fetchElectives()
-        let grades = try await client.fetchGrades()
-        guard var updated = snapshot else { return }
-        updated.electives = plan
-        updated.grades = grades
-        snapshot = updated
-        persist()
-    }
-    func refreshElectives() async {
-        guard !busy, isOnline else { return }
+    func refreshElectives() async -> String? {
+        guard !busy, isOnline, let account = snapshot?.student.account else { return nil }
         busy = true; defer { busy = false }
-        do {
-            do { try await loadElectiveReports() }
-            catch CampusError.sessionExpired {
-                try await automaticLogin()
-                try await loadElectiveReports()
+        var failures: [String] = []
+        var retriedLogin = false
+        func update(_ label: String, _ key: WritableKeyPath<CampusSnapshot, RecordsReport?>,
+                    fetch: () async throws -> RecordsReport) async throws {
+            let report: RecordsReport
+            do {
+                do { report = try await fetch() }
+                catch CampusError.sessionExpired where !retriedLogin {
+                    retriedLogin = true
+                    try await automaticLogin()
+                    report = try await fetch()
+                }
+            } catch {
+                if needsLogin || (error as? CampusError) == .sessionExpired { throw error }
+                failures.append("\(label)更新失败：\(friendly(error))")
+                return
             }
+            guard snapshot?.student.account == account else { throw CampusError.sessionExpired }
+            snapshot?[keyPath: key] = report
+            persist()
+        }
+        do {
+            try await update("成绩", \.grades) {
+                let grades = try await client.fetchGrades()
+                guard grades.supportsElectiveCredits
+                else { throw CampusError.message("成绩中缺少课程性质，暂时无法统计选修学分。") }
+                return grades
+            }
+            try await update("培养计划", \.electives) { try await client.fetchElectives() }
             try await saveSession()
         } catch {
             if (error as? CampusError) == .sessionExpired { needsLogin = true }
-            message = friendly(error)
+            failures.append(friendly(error))
         }
+        return failures.isEmpty ? nil : failures.joined(separator: "\n")
     }
     func professionalPage(changing key: String? = nil, value: String? = nil) async throws -> ProfessionalPage {
         guard !busy, isOnline else { throw CampusError.message("请先恢复登录，再查询专业课表。") }
