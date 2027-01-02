@@ -25,7 +25,7 @@ public struct ElectiveCourse: Identifiable, Sendable {
         guard ["任意选修课", "公共选修课", "任意选修", "公共选修"].contains(nature),
               !record.value(["备注"]).contains("英语分级") else { return nil }
         self.record = record
-        category = ElectiveProgress.normalizedCategory(record.value(["课程归属"]))
+        category = ElectiveProgress.normalizedCategory(record.value(["课程归属"]).filter { !$0.isWhitespace })
         let amount = record.value(["学分"]).trimmingCharacters(in: .whitespacesAndNewlines)
         credit = ElectiveProgress.creditValue(amount)
         let original = Self.numericGrade(record.value(["成绩", "总评成绩"]))
@@ -76,8 +76,7 @@ public struct ElectiveProgress: Identifiable, Sendable {
 
     private static let categories = ["自然科学类", "人文社科类", "艺术、体育类", "文学素养类", "创新创业教育类"]
     fileprivate static func normalizedCategory(_ value: String) -> String {
-        value.filter { !$0.isWhitespace }
-            .replacingOccurrences(of: "艺术体育类", with: "艺术、体育类")
+        value.replacingOccurrences(of: "艺术体育类", with: "艺术、体育类")
             .replacingOccurrences(of: "艺术，体育类", with: "艺术、体育类")
     }
 
@@ -95,7 +94,7 @@ public struct ElectiveProgress: Identifiable, Sendable {
             let cells = record.fields.map { normalizedCategory($0.value) }
             let text = cells.joined(separator: " ")
             for label in labels where text.contains(label) {
-                let pattern = label + #"\s*[:：]?\s*(?:需修满|应修学分|要求学分|需满)?[:：]?\s*([0-9]+(?:\.[0-9]+)?)"#
+                let pattern = label + #"\s*[:：]?\s*(?:需修满|应修学分|要求学分|需满)?\s*[:：]?\s*([0-9]+(?:\.[0-9]+)?)"#
                 guard let regex = try? NSRegularExpression(pattern: pattern),
                       let match = regex.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)),
                       let range = Range(match.range(at: 1), in: text),

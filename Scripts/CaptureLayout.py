@@ -42,5 +42,10 @@ for d in chosen:
         run('launch', udid, 'app.personal.fafucampus', '--layout-preview', '--preview-search')
         time.sleep(6)
         run('io', udid, 'screenshot', str(out / 'Native-search.png'))
+        run('terminate', udid, 'app.personal.fafucampus')
+        run('ui', udid, 'appearance', 'light')
+        run('launch', udid, 'app.personal.fafucampus', '--layout-preview', '--preview-electives')
+        time.sleep(6)
+        run('io', udid, 'screenshot', str(out / 'Elective-credits.png'))
     finally:
         subprocess.run(['xcrun', 'simctl', 'shutdown', udid], check=False)

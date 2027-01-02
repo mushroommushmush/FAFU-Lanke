@@ -55,6 +55,13 @@ final class ElectiveTests: XCTestCase {
         XCTAssertEqual(result.records.count, 2)
         XCTAssertEqual(result.records[0].fields[0].value, "艺术、体育类 2.5")
         XCTAssertEqual(result.records[1].fields[0].value, "任意选修课 8")
+        let groups = ElectiveProgress.groups(plan: result.records, grades: [])
+        XCTAssertEqual(groups[0].required, 8)
+        XCTAssertEqual(groups[3].required, 2.5)
+    }
+    func testExtraNumbersInSameCellAreNotMergedIntoRequirement() throws {
+        let plan = try HTMLParser.electives("<table id='DataGrid4'><tr><td>任意选修课 10 7</td></tr></table>")
+        XCTAssertEqual(ElectiveProgress.groups(plan: plan.records, grades: []).first?.required, 10)
     }
     func testMissingTableIsNotZeroCredits() {
         XCTAssertThrowsError(try HTMLParser.electives("<p>学校维护中</p>"))

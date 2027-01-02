@@ -17,6 +17,9 @@ struct RootView: View {
     var body: some View {
         Group {
             if store.mode == .login { LoginView() }
+            else if store.mode == .demo && ProcessInfo.processInfo.arguments.contains("--preview-electives") {
+                NavigationStack { ElectiveCreditsView() }
+            }
             else if #available(iOS 26.0, *) {
                 TabView(selection: $selectedTab) {
                     Tab("课表", systemImage: "calendar", value: 0) { ScheduleHome() }
@@ -549,7 +552,8 @@ struct ElectiveCreditsView: View {
                 if grades.records.isEmpty || grades.records.contains(where: { !$0.value(["课程性质"]).isEmpty }) {
                     let groups = ElectiveProgress.groups(plan: plan.records, grades: grades.records)
                     ForEach(groups) { group in
-                        ElectiveGroupRow(group: group)
+                        ElectiveGroupRow(group: group, expanded: store.mode == .demo && group.id == groups.first?.id
+                            && ProcessInfo.processInfo.arguments.contains("--preview-electives"))
                     }
                 } else {
                     Text("成绩中缺少课程性质，暂时无法统计选修学分。请刷新后重试。")
@@ -585,7 +589,7 @@ struct ElectiveCreditsView: View {
 
 private struct ElectiveGroupRow: View {
     let group: ElectiveProgress
-    @State private var expanded = false
+    @State var expanded = false
 
     private func points(_ value: Decimal) -> String {
         value.formatted(.number.precision(.fractionLength(1...3)))
