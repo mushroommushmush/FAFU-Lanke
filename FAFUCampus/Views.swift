@@ -428,7 +428,7 @@ struct AccountView: View {
                 }
                 Section {
                     NavigationLink("课表设置") { ScheduleSettings() }
-                    NavigationLink("学分（选修）查询") { ElectiveCreditsView() }
+                    NavigationLink("选修学分查询") { ElectiveCreditsView() }
                     Toggle("记住密码并自动登录", isOn: Binding(get: { store.rememberLogin }, set: { store.setRememberLogin($0) }))
                 }
                 Section("校园网") {
@@ -535,25 +535,120 @@ struct RecordsSearchView: View {
 
 struct ElectiveCreditsView: View {
     @EnvironmentObject var store: CampusStore
+    @State private var attemptedLoad = false
+    private var canLoad: Bool { store.isOnline && !store.busy }
     var body: some View {
         List {
-            if let report = store.snapshot?.electives {
-                Section { Text(SchoolSchedule.updateAge(report.fetchedAt, now: .now)).font(.caption).foregroundStyle(.secondary) }
-                ForEach(report.records) { record in
-                    VStack(alignment: .leading, spacing: 10) {
-                        ForEach(Array(record.fields.enumerated()), id: \.offset) { _, field in
-                            LabeledContent(field.label, value: field.value.isEmpty ? "—" : field.value)
-                        }
-                    }.padding(.vertical, 8)
-                }
-                Section { Text("以上为学校培养计划页面的原始统计；培养要求以学校发布内容为准。").font(.footnote).foregroundStyle(.secondary) }
-            } else {
-                Text(store.mode == .demo ? "示例模式不提供学分统计，请登录后查询。" : "尚未查询选修学分。")
+            if store.needsLogin {
+                Button("重新登录以更新数据") { Task { await store.requestLogin() } }
+            } else if store.hasSavedSession && !store.isOnline && !store.restoring {
+                Button("恢复连接") { Task { await store.restoreConnection() } }
+                    .disabled(store.busy)
             }
-        }.navigationTitle("学分（选修）").navigationBarTitleDisplayMode(.inline)
+            if let grades = store.snapshot?.grades, let plan = store.snapshot?.electives {
+                if grades.records.isEmpty || grades.records.contains(where: { !$0.value(["课程性质"]).isEmpty }) {
+                    let groups = ElectiveProgress.groups(plan: plan.records, grades: grades.records)
+                    ForEach(groups) { group in
+                        ElectiveGroupRow(group: group)
+                    }
+                } else {
+                    Text("成绩中缺少课程性质，暂时无法统计选修学分。请刷新后重试。")
+                }
+                Section {
+                    DisclosureGroup("学校培养计划原文") {
+                        ForEach(plan.records) { record in
+                            Text(record.fields.map(\.value).joined(separator: "  ")).font(.callout)
+                                .textSelection(.enabled)
+                        }
+                    }
+                } footer: {
+                    Text("培养计划\(SchoolSchedule.updateAge(plan.fetchedAt, now: .now))，成绩\(SchoolSchedule.updateAge(grades.fetchedAt, now: .now))。")
+                }
+            } else if !store.busy {
+                Text(store.isOnline ? "点击刷新获取培养计划和全部成绩。" : "联网后可获取培养计划和全部成绩。")
+                    .foregroundStyle(.secondary)
+            }
+        }.navigationTitle("选修学分查询").navigationBarTitleDisplayMode(.inline)
             .overlay { if store.busy { ProgressView() } }
-            .toolbar { Button { Task { await store.refreshElectives() } } label: { Image(systemName: "arrow.clockwise") }.disabled(store.busy || !store.isOnline) }
-            .task { if store.snapshot?.electives == nil { await store.refreshElectives() } }
+            .toolbar {
+                Button { Task { await store.refreshElectives() } } label: {
+                    Image(systemName: "arrow.clockwise")
+                }.disabled(!canLoad).accessibilityLabel("刷新选修学分")
+            }
+            .onChange(of: canLoad, initial: true) { _, ready in
+                guard ready, !attemptedLoad, store.snapshot?.electives == nil || store.snapshot?.grades == nil else { return }
+                attemptedLoad = true
+                Task { await store.refreshElectives() }
+            }
+    }
+}
+
+private struct ElectiveGroupRow: View {
+    let group: ElectiveProgress
+    @State private var expanded = false
+
+    private func points(_ value: Decimal) -> String {
+        value.formatted(.number.precision(.fractionLength(1...3)))
+    }
+
+    private var summary: String {
+        let earned = "已修 \(points(group.earned)) 分"
+        guard let required = group.required, let left = group.remaining else {
+            return "\(earned)（要求待确认）"
+        }
+        let status = left > 0 ? "还差 \(points(left)) 分" : "已修满"
+        return "需满 \(points(required)) 分，\(earned)（\(status)）"
+    }
+
+    private var heading: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text("\(group.title) · 已修 \(group.courses.count) 门")
+                .font(.headline).foregroundStyle(.primary)
+            Text(summary).font(.subheadline)
+                .foregroundStyle(group.remaining.map { $0 > 0 ? Color.red : Color.green } ?? Color.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }.padding(.vertical, 5)
+    }
+
+    var body: some View {
+        if group.courses.isEmpty {
+            heading
+        } else {
+            Button {
+                withAnimation { expanded.toggle() }
+            } label: {
+                HStack {
+                    heading
+                    Spacer(minLength: 4)
+                    Image(systemName: "chevron.right").font(.subheadline.bold())
+                        .foregroundStyle(Palette.forest).rotationEffect(.degrees(expanded ? 90 : 0))
+                }.contentShape(Rectangle())
+            }.buttonStyle(.plain).accessibilityValue(expanded ? "已展开" : "已收起")
+            if expanded {
+                ForEach(group.courses) { course in
+                    NavigationLink { RecordDetailView(record: course.record) } label: {
+                        HStack {
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text(course.record.title).foregroundStyle(Palette.forest)
+                                Text(course.category.isEmpty ? "未标注类别" : course.category)
+                                    .font(.caption).foregroundStyle(.secondary)
+                            }
+                            Spacer()
+                            VStack(alignment: .trailing, spacing: 4) {
+                                Text(course.credit.map(points) ?? "—").font(.headline.monospacedDigit())
+                                    .foregroundStyle(course.status == .earned ? Color.green : course.status == .pending ? .secondary : .red)
+                                switch course.status {
+                                case .failed: Text("未通过")
+                                case .duplicate: Text("重复修读")
+                                case .pending: Text("待确认")
+                                case .earned: EmptyView()
+                                }
+                            }.font(.caption).foregroundStyle(.secondary)
+                        }.padding(.leading, 12).padding(.vertical, 3)
+                    }
+                }
+            }
+        }
     }
 }
 

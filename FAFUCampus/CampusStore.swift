@@ -89,17 +89,29 @@ import CampusCore
             try await saveSession(); persist()
         } catch { /* A login page or expired browser session must not replace a valid native session. */ }
     }
+    private func loadElectiveReports() async throws {
+        let plan = try await client.fetchElectives()
+        let grades = try await client.fetchGrades()
+        guard var updated = snapshot else { return }
+        updated.electives = plan
+        updated.grades = grades
+        snapshot = updated
+        persist()
+    }
     func refreshElectives() async {
         guard !busy, isOnline else { return }
         busy = true; defer { busy = false }
         do {
-            do { snapshot?.electives = try await client.fetchElectives() }
+            do { try await loadElectiveReports() }
             catch CampusError.sessionExpired {
                 try await automaticLogin()
-                snapshot?.electives = try await client.fetchElectives()
+                try await loadElectiveReports()
             }
-            try await saveSession(); persist()
-        } catch { message = friendly(error) }
+            try await saveSession()
+        } catch {
+            if (error as? CampusError) == .sessionExpired { needsLogin = true }
+            message = friendly(error)
+        }
     }
     func professionalPage(changing key: String? = nil, value: String? = nil) async throws -> ProfessionalPage {
         guard !busy, isOnline else { throw CampusError.message("请先恢复登录，再查询专业课表。") }
